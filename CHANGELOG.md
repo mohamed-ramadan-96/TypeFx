@@ -1,5 +1,11 @@
 Changelogs:
 
+4.5
+
+Fixed:
+
+- The ra+alef gap that still opened while typing. Device logs showed the pair kerns by -5.6px at 50px text, and drawing the letter alone as a sub-run shifted it by that kerning. The animated copy now draws the whole word at its exact layout position, clipped to the letter's ink, so it cannot drift from where the real glyph sits.
+
 4.4
 
 Fixed:

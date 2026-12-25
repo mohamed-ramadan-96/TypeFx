@@ -460,11 +460,21 @@ final class TextFx {
             // it. Scaling around the cell centre, or even the cell's right edge, moves the ink
             // sideways while it grows: alef after ra (shukran) overhangs its cell on the right,
             // so a gap opened between it and the ra and then shrank as the animation landed.
-            float pivot = x + inkRight(text, start, end, ctxStart, ctxEnd, p, w);
+            float[] ink = inkBounds(text, start, end, ctxStart, ctxEnd, p, w);
+            float pivot = x + ink[1];
             if (alphaMul == 1f && t < 0.05f) diagRtl(text, start, end, ctxStart, ctxEnd, p, x, w, pivot);
+            // Draw the whole context word at its exact layout position and clip to this letter's
+            // ink. Drawing just the letter as a sub-run shifts it by the kerning with its
+            // neighbour (ra+alef kerns by -5.6px at 50px text, measured on device), which opened
+            // a gap that shrank as the letter landed. The word draw cannot drift: it is the same
+            // shaping and position the layout itself uses.
+            float wordLeft = x - ink[2];
+            float drop = Config.TYPE_DROP_DP * dp;
+            canvas.clipRect(x + ink[0] - (ink[1] - ink[0]) * 0.25f - 2f, base + p.ascent() - drop,
+                    x + ink[1] + 2f, base + p.descent() + drop);
             canvas.translate(pivot, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
-            canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, x - pivot, 0f, true, p);
+            canvas.drawTextRun(text, ctxStart, ctxEnd, ctxStart, ctxEnd, wordLeft - pivot, 0f, true, p);
         } else {
             canvas.translate(x + w * 0.5f, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
@@ -477,34 +487,45 @@ final class TextFx {
 
     // One-entry cache: glyphRun runs several times per frame (the letter plus its ghosts).
     private static String inkKey;
-    private static float inkValue;
+    private static float[] inkValue;
 
     /**
-     * Right edge of the shaped ink of [start, end) in its word context, relative to the run's left
-     * edge. Falls back to the cell width when the glyphs cannot be inspected.
+     * {ink left, ink right, run-left offset inside the context word} for [start, end) shaped in
+     * its word context, relative to the run's left edge. The offset is the advance of the logical
+     * characters after the run, which sit visually to its left. Falls back to the cell when the
+     * glyphs cannot be inspected.
      */
-    private static float inkRight(CharSequence text, int start, int end,
-                                  int ctxStart, int ctxEnd, Paint p, float w) {
-        if (Build.VERSION.SDK_INT < 31) return w;
+    private static float[] inkBounds(CharSequence text, int start, int end,
+                                     int ctxStart, int ctxEnd, Paint p, float w) {
+        float[] fallback = {0f, w, 0f};
+        if (Build.VERSION.SDK_INT < 31) return fallback;
         try {
             String key = text.subSequence(ctxStart, ctxEnd).toString()
                     + '|' + (start - ctxStart) + '|' + (end - ctxStart) + '|' + p.getTextSize();
-            if (key.equals(inkKey)) return inkValue;
+            if (key.equals(inkKey) && inkValue != null) return inkValue;
             // shapeTextRun takes (start, count, contextStart, contextCount), not end offsets.
             android.graphics.text.PositionedGlyphs g = android.graphics.text.TextRunShaper
                     .shapeTextRun(text, start, end - start, ctxStart, ctxEnd - ctxStart, 0f, 0f, true, p);
-            float right = Float.NEGATIVE_INFINITY;
+            float left = Float.POSITIVE_INFINITY, right = Float.NEGATIVE_INFINITY;
             RectF bounds = new RectF();
             for (int i = 0; i < g.glyphCount(); i++) {
                 g.getFont(i).getGlyphBounds(g.getGlyphId(i), p, bounds);
+                left = Math.min(left, g.getGlyphX(i) + bounds.left);
                 right = Math.max(right, g.getGlyphX(i) + bounds.right);
             }
-            if (!(right > 0f) || right > w + p.getTextSize()) right = w;
+            if (!(right > left) || right > w + p.getTextSize()) return fallback;
+            float after = 0f;
+            if (end < ctxEnd) {
+                char[] ctx = text.subSequence(ctxStart, ctxEnd).toString().toCharArray();
+                after = p.getTextRunAdvances(ctx, end - ctxStart, ctxEnd - end,
+                        0, ctx.length, true, null, 0);
+                if (!(after >= 0f)) after = 0f;
+            }
             inkKey = key;
-            inkValue = right;
-            return right;
+            inkValue = new float[] {left, right, after};
+            return inkValue;
         } catch (Throwable ignored) {
-            return w;
+            return fallback;
         }
     }
 

@@ -14,8 +14,8 @@ android {
         applicationId = "io.github.urboiijeyem.typefx"
         minSdk = 28
         targetSdk = 36
-        versionCode = 9
-        versionName = "4.4"
+        versionCode = 10
+        versionName = "4.5"
     }
 
     compileOptions {
