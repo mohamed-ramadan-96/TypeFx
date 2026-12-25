@@ -1,5 +1,11 @@
 Changelogs:
 
+4.4
+
+Fixed:
+
+- The ink-edge measurement added in 4.3 never actually ran: TextRunShaper takes a character count, not an end offset, so it returned empty glyphs and the animation kept scaling around the cell edge. The ra+alef gap should now stay constant while the letter grows.
+
 4.3
 
 Fixed:

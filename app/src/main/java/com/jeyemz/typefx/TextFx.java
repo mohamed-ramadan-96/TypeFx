@@ -461,6 +461,7 @@ final class TextFx {
             // sideways while it grows: alef after ra (shukran) overhangs its cell on the right,
             // so a gap opened between it and the ra and then shrank as the animation landed.
             float pivot = x + inkRight(text, start, end, ctxStart, ctxEnd, p, w);
+            if (alphaMul == 1f && t < 0.05f) diagRtl(text, start, end, ctxStart, ctxEnd, p, x, w, pivot);
             canvas.translate(pivot, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
             canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, x - pivot, 0f, true, p);
@@ -489,8 +490,9 @@ final class TextFx {
             String key = text.subSequence(ctxStart, ctxEnd).toString()
                     + '|' + (start - ctxStart) + '|' + (end - ctxStart) + '|' + p.getTextSize();
             if (key.equals(inkKey)) return inkValue;
+            // shapeTextRun takes (start, count, contextStart, contextCount), not end offsets.
             android.graphics.text.PositionedGlyphs g = android.graphics.text.TextRunShaper
-                    .shapeTextRun(text, start, end, ctxStart, ctxEnd, 0f, 0f, true, p);
+                    .shapeTextRun(text, start, end - start, ctxStart, ctxEnd - ctxStart, 0f, 0f, true, p);
             float right = Float.NEGATIVE_INFINITY;
             RectF bounds = new RectF();
             for (int i = 0; i < g.glyphCount(); i++) {
@@ -504,6 +506,49 @@ final class TextFx {
         } catch (Throwable ignored) {
             return w;
         }
+    }
+
+    // Temporary diagnostics for the ra+alef gap: one line per distinct word/letter.
+    private static String diagKey;
+
+    private static void diagRtl(CharSequence text, int start, int end,
+                                int ctxStart, int ctxEnd, Paint p, float x, float w, float pivot) {
+        try {
+            String ctx = text.subSequence(ctxStart, ctxEnd).toString();
+            String key = ctx + '|' + (start - ctxStart) + '|' + Math.round(x);
+            if (key.equals(diagKey)) return;
+            diagKey = key;
+            StringBuilder sb = new StringBuilder("diag-rtl ctx=").append(ctx)
+                    .append(" rel=").append(start - ctxStart).append('-').append(end - ctxStart)
+                    .append(" size=").append(p.getTextSize())
+                    .append(" x=").append(x).append(" w=").append(w).append(" pivot=").append(pivot);
+            if (Build.VERSION.SDK_INT >= 31) {
+                // shapeTextRun takes (start, count, contextStart, contextCount), not end offsets.
+            android.graphics.text.PositionedGlyphs g = android.graphics.text.TextRunShaper
+                        .shapeTextRun(text, start, end - start, ctxStart, ctxEnd - ctxStart, 0f, 0f, true, p);
+                sb.append(" adv=").append(g.getAdvance()).append(" glyphs=").append(g.glyphCount());
+                RectF bounds = new RectF();
+                for (int i = 0; i < g.glyphCount(); i++) {
+                    g.getFont(i).getGlyphBounds(g.getGlyphId(i), p, bounds);
+                    sb.append(" [id=").append(g.getGlyphId(i))
+                            .append(" gx=").append(g.getGlyphX(i))
+                            .append(" inkL=").append(g.getGlyphX(i) + bounds.left)
+                            .append(" inkR=").append(g.getGlyphX(i) + bounds.right).append(']');
+                }
+                // The whole context word, to see where the previous letter's ink ends.
+                android.graphics.text.PositionedGlyphs all = android.graphics.text.TextRunShaper
+                        .shapeTextRun(text, ctxStart, ctxEnd - ctxStart, ctxStart, ctxEnd - ctxStart, 0f, 0f, true, p);
+                sb.append(" ctxAdv=").append(all.getAdvance()).append(" ctxGlyphs=").append(all.glyphCount());
+                for (int i = 0; i < all.glyphCount(); i++) {
+                    all.getFont(i).getGlyphBounds(all.getGlyphId(i), p, bounds);
+                    sb.append(" {id=").append(all.getGlyphId(i))
+                            .append(" gx=").append(all.getGlyphX(i))
+                            .append(" inkL=").append(all.getGlyphX(i) + bounds.left)
+                            .append(" inkR=").append(all.getGlyphX(i) + bounds.right).append('}');
+                }
+            }
+            Xp.log(sb.toString());
+        } catch (Throwable ignored) { }
     }
 
     // -------------------------------------------------------------- RTL / shaping
