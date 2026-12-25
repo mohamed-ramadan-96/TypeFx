@@ -1,5 +1,11 @@
 Changelogs:
 
+4.6
+
+Fixed:
+
+- The test APKs built for 4.1-4.5 crashed on launch (ClassNotFoundException for the Application class): the manual packaging expanded .App/.MainActivity against the applicationId instead of the namespace. The module itself worked in hooked apps, only its own settings app would not open.
+
 4.5
 
 Fixed:
