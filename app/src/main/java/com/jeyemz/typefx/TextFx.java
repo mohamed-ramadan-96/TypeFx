@@ -62,6 +62,7 @@ final class TextFx {
         // smooth caret
         float lastCaretX = Float.NaN;   // caret x as last displayed
         float caretFrom = Float.NaN;
+        boolean caretCustom;   // we keep drawing the caret ourselves (kern-shifted RTL position)
         long caretStart = 0;
         Drawable caretDrawable;
         boolean caretLookedUp;
@@ -173,7 +174,7 @@ final class TextFx {
             }
         }
         rehide(text, st);
-        if (!caretAnimating(st, now)) showCursor(tv, st);
+        if (!caretAnimating(st, now) && !st.caretCustom) showCursor(tv, st);
         return false;
     }
 
@@ -370,14 +371,25 @@ final class TextFx {
         // smooth caret
         int sel = tv.getSelectionStart();
         if (sel >= 0 && sel == tv.getSelectionEnd() && sel <= text.length()) {
-            float cur = l.getPrimaryHorizontal(sel);
+            float cur = caretX(tv, l, text, sel);
+            boolean shifted = Math.abs(cur - l.getPrimaryHorizontal(sel)) > 0.5f;
             if (Config.SMOOTH_CARET && caretAnimating(st, now) && !Float.isNaN(st.caretFrom)) {
                 float ct = (now - st.caretStart) / (float) Config.TYPE_DURATION_MS;
                 float x = st.caretFrom + (cur - st.caretFrom) * quint(Math.min(1f, ct));
                 drawCaret(tv, st, canvas, l, sel, x, dp);
                 st.lastCaretX = x;
                 more = true;
+            } else if (Config.SMOOTH_CARET && shifted && tv.hasFocus()) {
+                // The system caret sits at the unkerned boundary, several px left of the real
+                // glyph edge after a kerned pair (ra+alef), so handing back to it made the caret
+                // bounce. Keep drawing it ourselves at the true edge, blinking like the system.
+                st.caretCustom = true;
+                hideCursor(tv, st);
+                if ((now / 500) % 2 == 0) drawCaret(tv, st, canvas, l, sel, cur, dp);
+                tv.postInvalidateDelayed(500 - (now % 500));
+                st.lastCaretX = cur;
             } else {
+                if (st.caretCustom) { st.caretCustom = false; showCursor(tv, st); }
                 st.lastCaretX = cur;
             }
         }
@@ -653,6 +665,26 @@ final class TextFx {
                     && (i == 0 || isJoining(s, Math.min(i, s.length()) - 1));
         } catch (Throwable t) {
             return false;
+        }
+    }
+
+    /**
+     * Caret x at sel, corrected for kerning: caret boundaries ignore kern, so after a kerned
+     * Arabic word the boundary sits left of the glyphs' true edge by the total kern.
+     */
+    private static float caretX(TextView tv, Layout l, CharSequence text, int sel) {
+        float primary = l.getPrimaryHorizontal(sel);
+        try {
+            if (sel == 0 || sel > text.length() || !isJoining(text, sel - 1)) return primary;
+            int line = l.getLineForOffset(sel);
+            if (l.getParagraphDirection(line) != Layout.DIR_RIGHT_TO_LEFT) return primary;
+            int ctxS = contextStart(text, sel - 1);
+            if (l.getLineForOffset(ctxS) != line) return primary;
+            float shift = (l.getPrimaryHorizontal(ctxS) - primary)
+                    - tv.getPaint().measureText(text, ctxS, sel);
+            return primary + shift;
+        } catch (Throwable ignored) {
+            return primary;
         }
     }
 
