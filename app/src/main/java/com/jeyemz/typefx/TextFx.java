@@ -455,11 +455,20 @@ final class TextFx {
         int ctxStart = contextStart(text, start);
         int ctxEnd = contextEnd(text, end);
         canvas.save();
-        canvas.translate(x + w * 0.5f, base + dy);
-        canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
-        // drawTextRun shapes [start, end) using [ctxStart, ctxEnd) as context and draws it with
-        // its left edge at the given x, in either direction.
-        canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w * 0.5f, 0f, rtl, p);
+        if (rtl) {
+            // Grow from the right edge, where the letter joins the one before it. Scaling around
+            // the cell centre makes a letter whose ink sits on the right (alef after ra, for
+            // example) drift away from its neighbour and stick back at the end.
+            canvas.translate(x + w, base + dy);
+            canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
+            canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w, 0f, true, p);
+        } else {
+            canvas.translate(x + w * 0.5f, base + dy);
+            canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
+            // drawTextRun shapes [start, end) using [ctxStart, ctxEnd) as context and draws it
+            // with its left edge at the given x, in either direction.
+            canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w * 0.5f, 0f, false, p);
+        }
         canvas.restore();
     }
 
@@ -544,10 +553,23 @@ final class TextFx {
         if (!rtl && !paraRtl && end - start == 1) {
             w = p.measureText(s, start, end);   // plain LTR: exactly the old measurement
         } else {
-            int ctxS = contextStart(s, start), ctxE = contextEnd(s, end);
-            char[] ctx = s.subSequence(ctxS, ctxE).toString().toCharArray();
-            w = p.getTextRunAdvances(ctx, start - ctxS, end - start, 0, ctx.length, rtl, null, 0);
-            if (!(w > 0f)) w = Math.abs(p.measureText(s, start, end));
+            // The cell the layout actually gave these letters, from its two caret edges. Measuring
+            // the shaped advance instead can disagree by the kerning between this letter and its
+            // neighbour (alef after ra, for example), which shifts the copy until it snaps back.
+            w = 0f;
+            try {
+                if (end <= s.length() && l.getLineForOffset(end) == line) {
+                    float far = (paraRtl == rtl) ? l.getPrimaryHorizontal(end)
+                            : l.getSecondaryHorizontal(end);
+                    w = rtl ? edge - far : far - edge;
+                }
+            } catch (Throwable ignored) { w = 0f; }
+            if (!(w > 0f) || w > p.getTextSize() * 4f) {
+                int ctxS = contextStart(s, start), ctxE = contextEnd(s, end);
+                char[] ctx = s.subSequence(ctxS, ctxE).toString().toCharArray();
+                w = p.getTextRunAdvances(ctx, start - ctxS, end - start, 0, ctx.length, rtl, null, 0);
+                if (!(w > 0f)) w = Math.abs(p.measureText(s, start, end));
+            }
         }
         return new float[] { rtl ? edge - w : edge, w, rtl ? 1f : 0f };
     }

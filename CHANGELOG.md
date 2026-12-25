@@ -1,5 +1,11 @@
 Changelogs:
 
+4.2
+
+Fixed:
+
+- Arabic letters whose ink sits on the right of their cell (alef after ra in "shukran", for example) no longer drift away from the previous letter during the animation and stick back at the end. The animated copy now uses the exact cell the layout gave the letter, and RTL letters grow from their joining edge instead of the cell centre.
+
 4.1
 
 Fixed:
