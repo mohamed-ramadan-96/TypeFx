@@ -456,12 +456,14 @@ final class TextFx {
         int ctxEnd = contextEnd(text, end);
         canvas.save();
         if (rtl) {
-            // Grow from the right edge, where the letter joins the one before it. Scaling around
-            // the cell centre makes a letter whose ink sits on the right (alef after ra, for
-            // example) drift away from its neighbour and stick back at the end.
-            canvas.translate(x + w, base + dy);
+            // Grow from the right edge of the ink itself, where the letter meets the one before
+            // it. Scaling around the cell centre, or even the cell's right edge, moves the ink
+            // sideways while it grows: alef after ra (shukran) overhangs its cell on the right,
+            // so a gap opened between it and the ra and then shrank as the animation landed.
+            float pivot = x + inkRight(text, start, end, ctxStart, ctxEnd, p, w);
+            canvas.translate(pivot, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
-            canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w, 0f, true, p);
+            canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, x - pivot, 0f, true, p);
         } else {
             canvas.translate(x + w * 0.5f, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
@@ -470,6 +472,38 @@ final class TextFx {
             canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w * 0.5f, 0f, false, p);
         }
         canvas.restore();
+    }
+
+    // One-entry cache: glyphRun runs several times per frame (the letter plus its ghosts).
+    private static String inkKey;
+    private static float inkValue;
+
+    /**
+     * Right edge of the shaped ink of [start, end) in its word context, relative to the run's left
+     * edge. Falls back to the cell width when the glyphs cannot be inspected.
+     */
+    private static float inkRight(CharSequence text, int start, int end,
+                                  int ctxStart, int ctxEnd, Paint p, float w) {
+        if (Build.VERSION.SDK_INT < 31) return w;
+        try {
+            String key = text.subSequence(ctxStart, ctxEnd).toString()
+                    + '|' + (start - ctxStart) + '|' + (end - ctxStart) + '|' + p.getTextSize();
+            if (key.equals(inkKey)) return inkValue;
+            android.graphics.text.PositionedGlyphs g = android.graphics.text.TextRunShaper
+                    .shapeTextRun(text, start, end, ctxStart, ctxEnd, 0f, 0f, true, p);
+            float right = Float.NEGATIVE_INFINITY;
+            RectF bounds = new RectF();
+            for (int i = 0; i < g.glyphCount(); i++) {
+                g.getFont(i).getGlyphBounds(g.getGlyphId(i), p, bounds);
+                right = Math.max(right, g.getGlyphX(i) + bounds.right);
+            }
+            if (!(right > 0f) || right > w + p.getTextSize()) right = w;
+            inkKey = key;
+            inkValue = right;
+            return right;
+        } catch (Throwable ignored) {
+            return w;
+        }
     }
 
     // -------------------------------------------------------------- RTL / shaping

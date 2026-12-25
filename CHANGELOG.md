@@ -1,5 +1,11 @@
 Changelogs:
 
+4.3
+
+Fixed:
+
+- The gap that still opened between alef and ra while typing "shukran" and then shrank. The letter now grows from the right edge of its actual ink (measured from the shaped glyph) instead of the edge of its cell, which the alef overhangs.
+
 4.2
 
 Fixed:
