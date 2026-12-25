@@ -340,9 +340,9 @@ final class TextFx {
                     if (tg <= 0f) continue;
                     float fade = 1f - t; // trail disappears as the glyph lands
                     float am = Config.TRAIL_ALPHA * ((n - g + 1) / (float) (n + 1)) * fade;
-                    glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, tg, am, dp, color);
+                    glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, b[3], tg, am, dp, color);
                 }
-                glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, t, 1f, dp, color);
+                glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, b[3], t, 1f, dp, color);
             }
         }
 
@@ -438,7 +438,7 @@ final class TextFx {
      * English looks exactly as before.
      */
     static void glyphRun(Canvas canvas, Paint p, CharSequence text, int start, int end, boolean rtl,
-                         float x, float base, float w, float t, float alphaMul,
+                         float x, float base, float w, float wordLeft, float t, float alphaMul,
                          float dp, int color) {
         if (!rtl && end - start == 1 && !isJoining(text, start)) {
             glyph(canvas, p, text, start, x, base, w, t, alphaMul, dp, color);
@@ -461,17 +461,18 @@ final class TextFx {
             // sideways while it grows: alef after ra (shukran) overhangs its cell on the right,
             // so a gap opened between it and the ra and then shrank as the animation landed.
             float[] ink = inkBounds(text, start, end, ctxStart, ctxEnd, p, w);
-            float pivot = x + ink[1];
+            if (Float.isNaN(wordLeft)) wordLeft = x - ink[2];
+            float pivot = wordLeft + ink[2] + ink[1];
             if (alphaMul == 1f && t < 0.05f) diagRtl(text, start, end, ctxStart, ctxEnd, p, x, w, pivot);
             // Draw the whole context word at its exact layout position and clip to this letter's
             // ink. Drawing just the letter as a sub-run shifts it by the kerning with its
             // neighbour (ra+alef kerns by -5.6px at 50px text, measured on device), which opened
             // a gap that shrank as the letter landed. The word draw cannot drift: it is the same
             // shaping and position the layout itself uses.
-            float wordLeft = x - ink[2];
             float drop = Config.TYPE_DROP_DP * dp;
-            canvas.clipRect(x + ink[0] - (ink[1] - ink[0]) * 0.25f - 2f, base + p.ascent() - drop,
-                    x + ink[1] + 2f, base + p.descent() + drop);
+            canvas.clipRect(wordLeft + ink[2] + ink[0] - (ink[1] - ink[0]) * 0.25f - 2f,
+                    base + p.ascent() - drop,
+                    wordLeft + ink[2] + ink[1] + 2f, base + p.descent() + drop);
             canvas.translate(pivot, base + dy);
             canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
             canvas.drawTextRun(text, ctxStart, ctxEnd, ctxStart, ctxEnd, wordLeft - pivot, 0f, true, p);
@@ -639,7 +640,10 @@ final class TextFx {
 
     /**
      * Left edge, shaped width and direction of the letters [start, end) as the layout placed them.
-     * Returns {left, width, rtl ? 1 : 0}. The caret edge of a letter is its right side in RTL text
+     * Returns {left, width, rtl ? 1 : 0, context word left edge or NaN}. Caret boundaries ignore
+     * kerning, so a kerned word's glyphs sit shifted from its cell boundaries by the total kern
+     * (ra+alef: -5.6px at 50px text); the word's true left edge is its right boundary minus its
+     * shaped advance. The caret edge of a letter is its right side in RTL text
      * and its left side in LTR text, and which horizontal (primary/secondary) holds that edge
      * depends on whether the letter's direction matches the paragraph's.
      */
@@ -671,7 +675,16 @@ final class TextFx {
                 if (!(w > 0f)) w = Math.abs(p.measureText(s, start, end));
             }
         }
-        return new float[] { rtl ? edge - w : edge, w, rtl ? 1f : 0f };
+        float wordLeft = Float.NaN;
+        if (rtl && paraRtl) {
+            try {
+                int ctxS = contextStart(s, start), ctxE = contextEnd(s, end);
+                if (l.getLineForOffset(ctxS) == line && l.getLineForOffset(ctxE) == line) {
+                    wordLeft = l.getPrimaryHorizontal(ctxS) - p.measureText(s, ctxS, ctxE);
+                }
+            } catch (Throwable ignored) { wordLeft = Float.NaN; }
+        }
+        return new float[] { rtl ? edge - w : edge, w, rtl ? 1f : 0f, wordLeft };
     }
 
     /** Was the letter deleted at this caret position an RTL letter (sitting left of the caret)? */

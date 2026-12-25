@@ -694,9 +694,9 @@ final class ComposeFx {
                     float tg = t - g * Config.TRAIL_STEP;
                     if (tg <= 0f) continue;
                     float am = Config.TRAIL_ALPHA * ((n - g + 1) / (float) (n + 1)) * (1f - t);
-                    TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, tg, am, dp, color);
+                    TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, b[3], tg, am, dp, color);
                 }
-                TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, t, 1f, dp, color);
+                TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, b[3], t, 1f, dp, color);
                 more = true;
             }
         }
@@ -888,7 +888,7 @@ final class ComposeFx {
         // the word around the letter, so it can be drawn in its joined form; the animated range
         // inside it is [runOff, runOff + runLen). Refreshed as typing changes the word.
         String ctx; int runOff, runLen; boolean rtl;
-        float x, base, w, dp; int color;
+        float x, base, w, wordLeft, dp; int color;
         long start, created, restoredAt; boolean restored;
         float tx, size, ax, nw, nh, cdx, cdy;
         int expect; float capx, capy, lineH; boolean refined; long calSince;
@@ -1257,6 +1257,7 @@ final class ComposeFx {
             float[] b = TextFx.runBounds(l, cs, a.runStart, a.runEnd, g.paint);
             g.x = b[0];
             g.w = b[1];
+            g.wordLeft = b[3];
             g.rtl = b[2] != 0f;
             int ctxS = TextFx.contextStart(cs, a.runStart);
             int ctxE = TextFx.contextEnd(cs, a.runEnd);
@@ -1375,6 +1376,7 @@ final class ComposeFx {
                 float[] b = TextFx.runBounds(l, cs, g.anim.runStart, g.anim.runEnd, g.paint);
                 g.x = b[0];
                 g.w = b[1];
+                g.wordLeft = b[3];
                 g.rtl = b[2] != 0f;
                 int ctxS = TextFx.contextStart(cs, g.anim.runStart);
                 int ctxE = TextFx.contextEnd(cs, g.anim.runEnd);
@@ -1861,7 +1863,7 @@ final class ComposeFx {
                         if (tg <= 0f) continue;
                         float am = Config.TRAIL_ALPHA * ((n - k + 1) / (float) (n + 1)) * (1f - t);
                         TextFx.glyphRun(c, g.paint, g.ctx, g.runOff, g.runOff + g.runLen, g.rtl,
-                                g.x, g.base, g.w, tg, am, g.dp, g.color);
+                                g.x, g.base, g.w, g.wordLeft, tg, am, g.dp, g.color);
                     }
                 }
                 if (g.pre != null) {
@@ -1871,7 +1873,7 @@ final class ComposeFx {
                     }
                 }
                 TextFx.glyphRun(c, g.paint, g.ctx, g.runOff, g.runOff + g.runLen, g.rtl,
-                        g.x, g.base, g.w, t, fade, g.dp, g.color);
+                        g.x, g.base, g.w, g.wordLeft, t, fade, g.dp, g.color);
                 if (OVERLAY_DEBUG) {
                     DP.setStyle(Paint.Style.STROKE);
                     DP.setStrokeWidth(2f);

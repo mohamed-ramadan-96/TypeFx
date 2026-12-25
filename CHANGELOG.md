@@ -1,5 +1,11 @@
 Changelogs:
 
+4.7
+
+Fixed:
+
+- The ra+alef gap, for real this time. Caret boundaries ignore kerning, so the whole word's glyphs sit shifted by the total kern (-5.6px for shukran at 50px text) from where the cell boundaries suggest. The animated copy was drawn at the boundary position, 5.6px left of the real letter. It now uses the word's true left edge (right boundary minus shaped advance) for the draw, the clip and the scale pivot.
+
 4.6
 
 Fixed:
