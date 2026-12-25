@@ -1,5 +1,9 @@
 Changelogs:
 
+4.8
+
+- Arabic/RTL typing animation fix, final: letters keep their joined form, grow from their ink edge against the previous letter, and are drawn at the word's true kerned position. Diagnostic logging removed.
+
 4.7
 
 Fixed:
