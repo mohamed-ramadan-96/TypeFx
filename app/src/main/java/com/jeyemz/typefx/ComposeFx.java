@@ -72,7 +72,8 @@ final class ComposeFx {
         final int index; long start;
         boolean overlay;
         boolean waitAnchor;     // r39: first letter after a cold start, the keyboard's first caret report has not arrived yet
-        Anim(int i, long s) { index = i; start = s; }
+        int runStart, runEnd;   // range hidden/redrawn as one piece (an Arabic ligature covers two letters)
+        Anim(int i, long s) { index = i; start = s; runStart = i; runEnd = i + 1; }
     }
 
     private static final class Particle {
@@ -105,6 +106,7 @@ final class ComposeFx {
         int snapLen = -1, snapLines;
         int[] snapStart;
         float[] snapTop, snapBottom, snapLeft, snapRight;
+        boolean[] snapRtl;
     }
 
     // ------------------------------------------------------------------ IME
@@ -479,6 +481,12 @@ final class ComposeFx {
                     }
                     dropFrom(e, pf, now);
                     Anim na = new Anim(pf, now);
+                    // an Arabic ligature is one glyph: animate all of it, and drop the still-running
+                    // copy of its earlier letter so the two never show on top of each other
+                    int[] cluster = TextFx.clusterRange(cs, pf, l.getPaint());
+                    na.runStart = cluster[0];
+                    na.runEnd = cluster[1];
+                    if (na.runStart < pf) dropFrom(e, na.runStart, now);
                     e.anims.add(na);
                     if (Config.COMPOSE_OVERLAY && Config.TYPING_ANIM) na.overlay = startOverlay(e, na, l, c, cs, now);
                     if (!na.overlay && Config.COMPOSE_OVERLAY && Config.TYPING_ANIM && anchorVals == null) {
@@ -612,11 +620,16 @@ final class ComposeFx {
         c.save();
         for (Anim a : e.anims) {
             if (!drawable(cs, a.index)) continue;
+            boolean joining = TextFx.isJoining(cs, a.index);
             int s0 = clusterStart(l, cs, a.index);
-            if (!a.overlay && (s0 < a.index || ligNext(l, cs, a.index))) continue;
+            if (!a.overlay && !joining && (s0 < a.index || ligNext(l, cs, a.index))) continue;
             if (a.overlay && !hasLiveCopy(a)) continue;   // its copy is gone: show the real letter, never leave a hole
-            charRect(l, a.index, R);
-            if (s0 < a.index) { charRect(l, s0, R2); R.union(R2); }   // a ligature can't be cut in half: hide all of it
+            if (joining) {
+                charRect(l, cs, a.runStart, Math.min(a.runEnd, cs.length()), R);
+            } else {
+                charRect(l, cs, a.index, a.index + 1, R);
+                if (s0 < a.index) { charRect(l, cs, s0, s0 + 1, R2); R.union(R2); }   // a ligature can't be cut in half: hide all of it
+            }
             c.clipOutRect(R);
         }
         return true;
@@ -644,7 +657,7 @@ final class ComposeFx {
                 for (int idx : e.bursts) {
                     int i = Math.max(0, Math.min(idx, cs.length()));
                     int line = l.getLineForOffset(i);
-                    float cx = l.getPrimaryHorizontal(i) + w;
+                    float cx = l.getPrimaryHorizontal(i) + (TextFx.deletedRtl(l, cs, i) ? -w : w);
                     float cy = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
                     for (int k = 0; k < Config.PARTICLES_PER_CHAR; k++) {
                         Particle p = new Particle();
@@ -666,21 +679,24 @@ final class ComposeFx {
 
         if (Config.TYPING_ANIM) {
             for (Anim a : e.anims) {
-                if (a.overlay || !drawable(cs, a.index) || clusterStart(l, cs, a.index) < a.index || ligNext(l, cs, a.index)) continue;
+                boolean joining = TextFx.isJoining(cs, a.index);
+                if (a.overlay || !drawable(cs, a.index) || a.runEnd > cs.length()
+                        || (!joining && (clusterStart(l, cs, a.index) < a.index || ligNext(l, cs, a.index)))) continue;
                 float t = Math.min(1f, (now - a.start) / (float) Config.TYPE_DURATION_MS);
-                int line = l.getLineForOffset(a.index);
-                float x = l.getPrimaryHorizontal(a.index);
+                int line = l.getLineForOffset(a.runStart);
                 float base = l.getLineBaseline(line);
                 P.set(l.getPaint());
-                float w = P.measureText(cs, a.index, a.index + 1);
+                float[] b = TextFx.runBounds(l, cs, a.runStart, a.runEnd, P);
+                float x = b[0], w = b[1];
+                boolean rtl = b[2] != 0f;
                 int n = Config.TRAIL_GHOSTS;
                 for (int g = n; g >= 1; g--) {
                     float tg = t - g * Config.TRAIL_STEP;
                     if (tg <= 0f) continue;
                     float am = Config.TRAIL_ALPHA * ((n - g + 1) / (float) (n + 1)) * (1f - t);
-                    TextFx.glyph(c, P, cs, a.index, x, base, w, tg, am, dp, color);
+                    TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, tg, am, dp, color);
                 }
-                TextFx.glyph(c, P, cs, a.index, x, base, w, t, 1f, dp, color);
+                TextFx.glyphRun(c, P, cs, a.runStart, a.runEnd, rtl, x, base, w, t, 1f, dp, color);
                 more = true;
             }
         }
@@ -869,6 +885,9 @@ final class ComposeFx {
     private static final class OGlyph {
         FxEntry entry; Anim anim;
         String ch; Paint paint;
+        // the word around the letter, so it can be drawn in its joined form; the animated range
+        // inside it is [runOff, runOff + runLen). Refreshed as typing changes the word.
+        String ctx; int runOff, runLen; boolean rtl;
         float x, base, w, dp; int color;
         long start, created, restoredAt; boolean restored;
         float tx, size, ax, nw, nh, cdx, cdy;
@@ -961,7 +980,7 @@ final class ComposeFx {
             if (n <= 0 || n > 600) { e.snapLen = -1; return; }
             if (e.snapStart == null || e.snapStart.length < n) {
                 e.snapStart = new int[n]; e.snapTop = new float[n]; e.snapBottom = new float[n];
-                e.snapLeft = new float[n]; e.snapRight = new float[n];
+                e.snapLeft = new float[n]; e.snapRight = new float[n]; e.snapRtl = new boolean[n];
             }
             for (int i = 0; i < n; i++) {
                 e.snapStart[i] = l.getLineStart(i);
@@ -969,6 +988,7 @@ final class ComposeFx {
                 e.snapBottom[i] = l.getLineBottom(i);
                 e.snapLeft[i] = l.getLineLeft(i);
                 e.snapRight[i] = l.getLineRight(i);
+                e.snapRtl[i] = l.getParagraphDirection(i) == Layout.DIR_RIGHT_TO_LEFT;
             }
             e.snapLines = n;
             e.snapLen = cs.length();
@@ -1000,6 +1020,7 @@ final class ComposeFx {
             for (int k = 0; k < n; k++) {
                 int idx = s0 + (int) ((long) k * (s1 - s0) / n);
                 float f = (idx - ls) / (float) Math.max(1, le - ls);
+                if (e.snapRtl != null && line < e.snapRtl.length && e.snapRtl[line]) f = 1f - f;
                 pts.add(e.snapLeft[line] + (e.snapRight[line] - e.snapLeft[line]) * f);
                 pts.add(y + dy);
             }
@@ -1029,7 +1050,8 @@ final class ComposeFx {
             float w = P.measureText("n") * 0.5f;
             int i = Math.max(0, Math.min(idx, cs.length()));
             int line = l.getLineForOffset(i);
-            float cx = l.getPrimaryHorizontal(i) + w;
+            float dir = TextFx.deletedRtl(l, cs, i) ? -1f : 1f;   // deleted letters extend away from the caret
+            float cx = l.getPrimaryHorizontal(i) + dir * w;
             float cy = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
             int sites = pts != null ? pts.length / 2 : count;
             int per = pts != null ? Math.max(2, Math.min(Config.PARTICLES_PER_CHAR, Config.BLOCK_PARTICLES / Math.max(1, sites)))
@@ -1038,7 +1060,7 @@ final class ComposeFx {
             for (int k = 0; k < sites; k++) {
                 for (int n = 0; n < per; n++) {
                     Particle p = new Particle();
-                    p.x = (pts != null ? pts[2 * k] : cx + k * w * 2f) + (RND.nextFloat() - 0.5f) * w;
+                    p.x = (pts != null ? pts[2 * k] : cx + dir * k * w * 2f) + (RND.nextFloat() - 0.5f) * w;
                     p.y = (pts != null ? pts[2 * k + 1] : cy) + (RND.nextFloat() - 0.5f) * b.dp * 6f;
                     if (p.x < minX) minX = p.x;
                     if (p.x > maxX) maxX = p.x;
@@ -1093,6 +1115,7 @@ final class ComposeFx {
             b.ax = av[Matrix.MTRANS_X];
             float r = 110f * b.dp;
             if (pts != null) b.local.set(minX - r, minY - r, maxX + r, maxY + r);
+            else if (dir < 0f) b.local.set(cx - r - count * w * 2f, cy - r, cx + r, cy + r);
             else b.local.set(cx - r, cy - r, cx + r + count * w * 2f, cy + r);
             b.sr.set(b.local);
             total.mapRect(b.sr);
@@ -1227,14 +1250,22 @@ final class ComposeFx {
             g.entry = e; g.anim = a; g.start = now; g.created = now;
             g.tx = curTx; g.size = l.getPaint().getTextSize();
             g.ch = String.valueOf(cs.charAt(a.index));
-            int line = l.getLineForOffset(a.index);
+            int line = l.getLineForOffset(a.runStart);
             g.base = l.getLineBaseline(line);
             g.paint = new Paint(l.getPaint());
             g.paint.setAntiAlias(true);
-            g.w = g.paint.measureText(g.ch);
-            g.x = glyphX(l, cs, a.index, g.paint);
+            float[] b = TextFx.runBounds(l, cs, a.runStart, a.runEnd, g.paint);
+            g.x = b[0];
+            g.w = b[1];
+            g.rtl = b[2] != 0f;
+            int ctxS = TextFx.contextStart(cs, a.runStart);
+            int ctxE = TextFx.contextEnd(cs, a.runEnd);
+            g.ctx = cs.subSequence(ctxS, ctxE).toString();
+            g.runOff = a.runStart - ctxS;
+            g.runLen = a.runEnd - a.runStart;
             int s0 = clusterStart(l, cs, a.index);
             if (s0 < a.index) {
+                g.x = glyphX(l, cs, a.index, g.paint);   // inside a Latin ligature, anchor to its right edge
                 // "fi" / "ff" / "ffi": the real text is one glyph. Hide all of it and animate only the new letter,
                 // the letters before it stay put (they keep their own animation if it is still running)
                 int n = a.index - s0;
@@ -1258,7 +1289,7 @@ final class ComposeFx {
             if (c.getClipBounds(CLIP)) { g.clip.set(CLIP); g.hasClip = true; }
             g.ax = av[Matrix.MTRANS_X];
             float size = g.paint.getTextSize();
-            g.local.set(g.x - g.w * 3f, g.base - size * 2.2f, g.x + g.w * 2f, g.base + size * 0.9f);
+            g.local.set(g.x - g.w * 3f, g.base - size * 2.2f, g.x + g.w * 3f, g.base + size * 0.9f);
             g.sr.set(g.local);
             total.mapRect(g.sr);
 
@@ -1294,7 +1325,8 @@ final class ComposeFx {
     private static void holdUntilVisible(OGlyph g, long now) {
         if (!FOLLOW_SCROLL || !g.hasClip || g.restored) return;
         if (now - g.created > 900L) return;
-        if (g.x + g.w * 0.5f > g.clip.right) {
+        // RTL text scrolls the other way: the new letter can start past the left edge instead
+        if (g.rtl ? g.x + g.w * 0.5f < g.clip.left : g.x + g.w * 0.5f > g.clip.right) {
             g.start = now;
             g.anim.start = now;
         }
@@ -1335,9 +1367,22 @@ final class ComposeFx {
             }
             g.badSince = 0;
             if (!got) { c.getMatrix(M); got = true; }
-            int line = l.getLineForOffset(i);
+            int line = l.getLineForOffset(g.anim.runStart);
             float oldBase = g.base, oldTy = g.cm[Matrix.MTRANS_Y];
-            g.x = glyphX(l, cs, i, g.paint);
+            if (g.anim.runEnd <= cs.length()) {
+                // follow the real layout, and reshape with the current word: an Arabic letter's
+                // form changes as the next letter is typed (isolated -> initial -> medial)
+                float[] b = TextFx.runBounds(l, cs, g.anim.runStart, g.anim.runEnd, g.paint);
+                g.x = b[0];
+                g.w = b[1];
+                g.rtl = b[2] != 0f;
+                int ctxS = TextFx.contextStart(cs, g.anim.runStart);
+                int ctxE = TextFx.contextEnd(cs, g.anim.runEnd);
+                g.ctx = cs.subSequence(ctxS, ctxE).toString();
+                g.runOff = g.anim.runStart - ctxS;
+                g.runLen = g.anim.runEnd - g.anim.runStart;
+                if (g.pre != null) g.x = glyphX(l, cs, i, g.paint);   // Latin ligature anchor, as at start
+            }
             g.base = l.getLineBaseline(line);
             M.getValues(g.cm);
             g.cdy -= g.cm[Matrix.MTRANS_Y] - oldTy;      // keep cancelling the box's scroll as it changes
@@ -1366,7 +1411,7 @@ final class ComposeFx {
             g.nw = c.getWidth();
             g.nh = c.getHeight();
             float size = g.paint.getTextSize();
-            g.local.set(g.x - g.w * 3f, g.base - size * 2.2f, g.x + g.w * 2f, g.base + size * 0.9f);
+            g.local.set(g.x - g.w * 3f, g.base - size * 2.2f, g.x + g.w * 3f, g.base + size * 0.9f);
         }
     }
 
@@ -1815,7 +1860,8 @@ final class ComposeFx {
                         float tg = t - k * Config.TRAIL_STEP;
                         if (tg <= 0f) continue;
                         float am = Config.TRAIL_ALPHA * ((n - k + 1) / (float) (n + 1)) * (1f - t);
-                        TextFx.glyph(c, g.paint, g.ch, 0, g.x, g.base, g.w, tg, am, g.dp, g.color);
+                        TextFx.glyphRun(c, g.paint, g.ctx, g.runOff, g.runOff + g.runLen, g.rtl,
+                                g.x, g.base, g.w, tg, am, g.dp, g.color);
                     }
                 }
                 if (g.pre != null) {
@@ -1824,7 +1870,8 @@ final class ComposeFx {
                         TextFx.glyph(c, g.paint, String.valueOf(g.pre[k]), 0, g.x + g.preOff[k], g.base, g.preW[k], 1f, fade, g.dp, g.color);
                     }
                 }
-                TextFx.glyph(c, g.paint, g.ch, 0, g.x, g.base, g.w, t, fade, g.dp, g.color);
+                TextFx.glyphRun(c, g.paint, g.ctx, g.runOff, g.runOff + g.runLen, g.rtl,
+                        g.x, g.base, g.w, t, fade, g.dp, g.color);
                 if (OVERLAY_DEBUG) {
                     DP.setStyle(Paint.Style.STROKE);
                     DP.setStrokeWidth(2f);
@@ -1919,13 +1966,16 @@ final class ComposeFx {
     }
 
     private static boolean drawable(CharSequence text, int i) {
-        if (i < 0 || i >= text.length()) return false;
-        char ch = text.charAt(i);
-        return !Character.isWhitespace(ch) && !Character.isSurrogate(ch) && !Character.isISOControl(ch);
+        return TextFx.drawable(text, i);
     }
 
-    /** First letter of the ligature ("fi", "ff", "ffi") that ends with letter i, or i itself when there is none. */
+    /**
+     * First letter of the Latin ligature ("fi", "ff", "ffi") that ends with letter i, or i itself
+     * when there is none. Arabic letters are handled by TextFx.clusterRange instead: joining pairs
+     * must not be mistaken for Latin ligatures here.
+     */
     private static int clusterStart(Layout l, CharSequence cs, int i) {
+        if (TextFx.isJoining(cs, i)) return i;
         try {
             Paint p = l.getPaint();
             if (i > 1 && p.hasGlyph(cs.subSequence(i - 2, i + 1).toString())) return i - 2;
@@ -1936,6 +1986,7 @@ final class ComposeFx {
 
     /** Letter i was typed in front of a letter it fuses with (an edit in the middle): not animated. */
     private static boolean ligNext(Layout l, CharSequence cs, int i) {
+        if (TextFx.isJoining(cs, i)) return false;   // Arabic ligatures animate as one piece instead
         try {
             if (clusterStart(l, cs, i) < i) return false;
             return i + 2 <= cs.length() && l.getPaint().hasGlyph(cs.subSequence(i, i + 2).toString());
@@ -1952,16 +2003,11 @@ final class ComposeFx {
         return l.getPrimaryHorizontal(i);
     }
 
-    private static void charRect(Layout l, int i, RectF out) {
-        int line = l.getLineForOffset(i);
-        float x0 = l.getPrimaryHorizontal(i);
-        float x1;
-        if (l.getLineForOffset(Math.min(i + 1, l.getText().length())) == line && l.getLineEnd(line) >= i + 1) {
-            x1 = l.getPrimaryHorizontal(i + 1);
-        } else {
-            P.set(l.getPaint());
-            x1 = x0 + P.measureText(l.getText(), i, i + 1);
-        }
-        out.set(Math.min(x0, x1) - 1f, l.getLineTop(line), Math.max(x0, x1) + 1f, l.getLineBottom(line));
+    /** The cell the letters [start, end) occupy, in either direction, for clipping the real glyph out. */
+    private static void charRect(Layout l, CharSequence cs, int start, int end, RectF out) {
+        int line = l.getLineForOffset(start);
+        P.set(l.getPaint());
+        float[] b = TextFx.runBounds(l, cs, start, end, P);
+        out.set(b[0] - 1f, l.getLineTop(line), b[0] + b[1] + 1f, l.getLineBottom(line));
     }
 }

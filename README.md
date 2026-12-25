@@ -4,6 +4,7 @@ An LSPosed module that adds typing animations, a ghost trail, deletion particles
 
 ## Features
 - Typing animation with adjustable duration, size, drop, opacity and bounce
+- Arabic and other RTL text: letters keep their joined form and animate in place, including ligatures such as lam-alef
 - Ghost trail
 - Deletion particles: dots, squares or sparks, in text, accent or rainbow colors
 - Smooth caret

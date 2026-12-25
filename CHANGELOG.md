@@ -1,5 +1,11 @@
 Changelogs:
 
+4.1
+
+Fixed:
+
+- Arabic and other RTL text now animates correctly. The animated letter used to be drawn alone, in its isolated form, on the wrong side of the caret, so it landed on top of the previous letter and jumped into place when the animation ended. Letters are now drawn with the word around them as shaping context (joined initial/medial/final forms), placed at their real position with their shaped width, in both normal text fields and Compose apps. Arabic ligatures such as lam-alef animate as one piece, combining marks (tashkeel) stay attached to their letter, and deletion particles burst from the correct side in RTL text. English and other LTR text are unchanged.
+
 4.0
 
 New:

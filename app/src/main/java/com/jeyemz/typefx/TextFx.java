@@ -34,8 +34,16 @@ final class TextFx {
     private static final class Anim {
         final int index;
         final long start;
+        // The range that is hidden and redrawn as one piece. Usually just the typed letter, but an
+        // Arabic ligature (for example lam-alef) is one glyph for two letters, so it covers both.
+        int runStart, runEnd;
         Object span;   // hides the real glyph while the animated copy is drawn
-        Anim(int index, long start) { this.index = index; this.start = start; }
+        Anim(int index, long start) {
+            this.index = index;
+            this.start = start;
+            this.runStart = index;
+            this.runEnd = index + 1;
+        }
     }
 
     private static final class Particle {
@@ -194,10 +202,11 @@ final class TextFx {
         Spannable sp = (Spannable) text;
         int len = text.length();
         for (Anim a : st.anims) {
-            if (a.span == null || a.index >= len) continue;
+            if (a.span == null || a.runStart >= len) continue;
             try {
                 if (sp.getSpanStart(a.span) < 0) {
-                    sp.setSpan(a.span, a.index, a.index + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                    sp.setSpan(a.span, a.runStart, Math.min(a.runEnd, len),
+                            Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                 }
             } catch (Throwable ignored) { }
         }
@@ -256,7 +265,8 @@ final class TextFx {
                 for (int idx : st.bursts) {
                     int i = Math.max(0, Math.min(idx, text.length()));
                     int line = l.getLineForOffset(i);
-                    float cx = l.getPrimaryHorizontal(i) + w;
+                    // the deleted letter sat right of the caret in LTR text, left of it in RTL text
+                    float cx = l.getPrimaryHorizontal(i) + (deletedRtl(l, text, i) ? -w : w);
                     float cy = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
                     for (int k = 0; k < Config.PARTICLES_PER_CHAR; k++) {
                         Particle p = new Particle();
@@ -307,16 +317,21 @@ final class TextFx {
             for (Iterator<Anim> it = st.anims.iterator(); it.hasNext(); ) {
                 Anim a = it.next();
                 float t = (now - a.start) / (float) Config.TYPE_DURATION_MS;
-                if (t >= 1f || a.index >= text.length()) { dropSpan(text, a); it.remove(); continue; }
+                if (t >= 1f || a.runEnd > text.length()) { dropSpan(text, a); it.remove(); continue; }
                 if (!drawable(text, a.index)) continue;
                 more = true;
 
-                int line = l.getLineForOffset(a.index);
-                float x = l.getPrimaryHorizontal(a.index);
+                int line = l.getLineForOffset(a.runStart);
                 float base = l.getLineBaseline(line);
                 Paint p = st.paint;
                 p.set(tv.getPaint());
-                float w = p.measureText(text, a.index, a.index + 1);
+                // Real left edge and shaped width of the letter in its word. The old code put every
+                // letter right of the caret and measured it alone, which is only true for LTR text:
+                // an Arabic letter sits left of the caret, joins its neighbours and has a different
+                // width inside the word, so its copy landed on top of the previous letter.
+                float[] b = runBounds(l, text, a.runStart, a.runEnd, p);
+                float x = b[0], w = b[1];
+                boolean rtl = b[2] != 0f;
 
                 // ghosts first (behind the real glyph)
                 int n = Config.TRAIL_GHOSTS;
@@ -325,9 +340,9 @@ final class TextFx {
                     if (tg <= 0f) continue;
                     float fade = 1f - t; // trail disappears as the glyph lands
                     float am = Config.TRAIL_ALPHA * ((n - g + 1) / (float) (n + 1)) * fade;
-                    glyph(canvas, p, text, a.index, x, base, w, tg, am, dp, color);
+                    glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, tg, am, dp, color);
                 }
-                glyph(canvas, p, text, a.index, x, base, w, t, 1f, dp, color);
+                glyphRun(canvas, p, text, a.runStart, a.runEnd, rtl, x, base, w, t, 1f, dp, color);
             }
         }
 
@@ -415,6 +430,141 @@ final class TextFx {
         canvas.restore();
     }
 
+    /**
+     * Same animation as {@link #glyph}, but the letter is drawn with the word around it as shaping
+     * context, so an Arabic letter keeps its joined form (initial/medial/final) instead of the
+     * isolated form a single-letter draw produces. x is the left edge of the letter's cell and w
+     * its shaped width, in both directions. Plain LTR text keeps the old single-letter draw, so
+     * English looks exactly as before.
+     */
+    static void glyphRun(Canvas canvas, Paint p, CharSequence text, int start, int end, boolean rtl,
+                         float x, float base, float w, float t, float alphaMul,
+                         float dp, int color) {
+        if (!rtl && end - start == 1 && !isJoining(text, start)) {
+            glyph(canvas, p, text, start, x, base, w, t, alphaMul, dp, color);
+            return;
+        }
+        float b = move(t);
+        float aa = Config.TYPE_START_ALPHA
+                + (1f - Config.TYPE_START_ALPHA) * Math.min(1f, t * Config.TYPE_ALPHA_SPEED);
+        p.setColor(color);
+        int alpha = (int) ((color >>> 24) * aa * alphaMul);
+        p.setAlpha(Math.max(0, Math.min(255, alpha)));
+        float scale = Config.TYPE_START_SCALE + (1f - Config.TYPE_START_SCALE) * b;
+        float dy = (1f - b) * Config.TYPE_DROP_DP * dp;
+        int ctxStart = contextStart(text, start);
+        int ctxEnd = contextEnd(text, end);
+        canvas.save();
+        canvas.translate(x + w * 0.5f, base + dy);
+        canvas.scale(scale, scale, 0f, p.ascent() * 0.5f);
+        // drawTextRun shapes [start, end) using [ctxStart, ctxEnd) as context and draws it with
+        // its left edge at the given x, in either direction.
+        canvas.drawTextRun(text, start, end, ctxStart, ctxEnd, -w * 0.5f, 0f, rtl, p);
+        canvas.restore();
+    }
+
+    // -------------------------------------------------------------- RTL / shaping
+
+    /** Arabic-script letter: joins its neighbours, so its shape and width depend on the word. */
+    static boolean isJoining(CharSequence s, int i) {
+        if (i < 0 || i >= s.length()) return false;
+        byte d = Character.getDirectionality(s.charAt(i));
+        return d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+                || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT;
+    }
+
+    private static boolean isMark(char c) {
+        int type = Character.getType(c);
+        return type == Character.NON_SPACING_MARK || type == Character.COMBINING_SPACING_MARK
+                || type == Character.ENCLOSING_MARK;
+    }
+
+    /** Can this character sit in the shaping context of a letter with the given direction? */
+    private static boolean inContext(CharSequence s, int i, boolean rtl) {
+        char c = s.charAt(i);
+        if (Character.isWhitespace(c) || Character.isISOControl(c)) return false;
+        if (isMark(c) || c == '\u200C' || c == '\u200D') return true;   // marks, ZWNJ, ZWJ
+        byte d = Character.getDirectionality(c);
+        if (rtl) {
+            return d == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC
+                    || d == Character.DIRECTIONALITY_RIGHT_TO_LEFT
+                    || d == Character.DIRECTIONALITY_ARABIC_NUMBER;
+        }
+        return d == Character.DIRECTIONALITY_LEFT_TO_RIGHT
+                || d == Character.DIRECTIONALITY_EUROPEAN_NUMBER;
+    }
+
+    /** Start of the same-direction word around [start, ...), capped so shaping stays cheap. */
+    static int contextStart(CharSequence s, int start) {
+        boolean rtl = isJoining(s, start);
+        int i = start;
+        while (i > 0 && start - i < 24 && inContext(s, i - 1, rtl)) i--;
+        return i;
+    }
+
+    /** End of the same-direction word around [..., end), capped so shaping stays cheap. */
+    static int contextEnd(CharSequence s, int end) {
+        boolean rtl = end > 0 && isJoining(s, end - 1);
+        int i = end;
+        while (i < s.length() && i - end < 24 && inContext(s, i, rtl)) i++;
+        return i;
+    }
+
+    /**
+     * The range to hide and redraw for the letter just typed at i. Normally just that letter; an
+     * Arabic ligature (lam-alef and friends) is a single glyph spanning two letters, and drawing
+     * or hiding only the new half leaves the real ligature showing next to the animated copy, so
+     * the whole ligature is animated as one piece. Returns {start, end}.
+     */
+    static int[] clusterRange(CharSequence s, int i, Paint p) {
+        int start = i, end = i + 1;
+        if (!isJoining(s, i)) return new int[] { start, end };
+        try {
+            while (start > 0 && end - start < 4 && isJoining(s, start - 1)
+                    && p.hasGlyph(s.subSequence(start - 1, end).toString())) start--;
+            while (end < s.length() && end - start < 4 && isJoining(s, end)
+                    && p.hasGlyph(s.subSequence(start, end + 1).toString())) end++;
+        } catch (Throwable ignored) { }
+        return new int[] { start, end };
+    }
+
+    /**
+     * Left edge, shaped width and direction of the letters [start, end) as the layout placed them.
+     * Returns {left, width, rtl ? 1 : 0}. The caret edge of a letter is its right side in RTL text
+     * and its left side in LTR text, and which horizontal (primary/secondary) holds that edge
+     * depends on whether the letter's direction matches the paragraph's.
+     */
+    static float[] runBounds(Layout l, CharSequence s, int start, int end, Paint p) {
+        int line = l.getLineForOffset(start);
+        boolean paraRtl = l.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT;
+        boolean rtl = false;
+        try { rtl = l.isRtlCharAt(start); } catch (Throwable ignored) { rtl = isJoining(s, start); }
+        float edge = (paraRtl == rtl) ? l.getPrimaryHorizontal(start) : l.getSecondaryHorizontal(start);
+        float w;
+        if (!rtl && !paraRtl && end - start == 1) {
+            w = p.measureText(s, start, end);   // plain LTR: exactly the old measurement
+        } else {
+            int ctxS = contextStart(s, start), ctxE = contextEnd(s, end);
+            char[] ctx = s.subSequence(ctxS, ctxE).toString().toCharArray();
+            w = p.getTextRunAdvances(ctx, start - ctxS, end - start, 0, ctx.length, rtl, null, 0);
+            if (!(w > 0f)) w = Math.abs(p.measureText(s, start, end));
+        }
+        return new float[] { rtl ? edge - w : edge, w, rtl ? 1f : 0f };
+    }
+
+    /** Was the letter deleted at this caret position an RTL letter (sitting left of the caret)? */
+    static boolean deletedRtl(Layout l, CharSequence s, int i) {
+        try {
+            if (i > 0 && i <= s.length() && isJoining(s, i - 1)) return true;
+            if (i < s.length() && l.isRtlCharAt(i)) return true;
+            int line = l.getLineForOffset(Math.min(i, s.length()));
+            return l.getParagraphDirection(line) == Layout.DIR_RIGHT_TO_LEFT && s.length() > 0
+                    && (i == 0 || isJoining(s, Math.min(i, s.length()) - 1));
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
     private static void drawCaret(TextView tv, State st, Canvas canvas, Layout l, int sel, float x, float dp) {
         int line = l.getLineForOffset(sel);
         int top = l.getLineTop(line);
@@ -479,10 +629,13 @@ final class TextFx {
                 && now - st.caretStart < Config.TYPE_DURATION_MS;
     }
 
-    private static boolean drawable(CharSequence text, int i) {
+    static boolean drawable(CharSequence text, int i) {
         if (i < 0 || i >= text.length()) return false;
         char c = text.charAt(i);
-        return !Character.isWhitespace(c) && !Character.isSurrogate(c) && !Character.isISOControl(c);
+        // A combining mark (Arabic tashkeel, an accent) has no cell of its own: animating it alone
+        // would tear it off its letter, so it simply appears with the letter it belongs to.
+        return !Character.isWhitespace(c) && !Character.isSurrogate(c) && !Character.isISOControl(c)
+                && !isMark(c) && Character.getType(c) != Character.FORMAT;
     }
 
     private static void charRect(TextView tv, Layout l, int i, RectF out, Paint scratch) {
@@ -553,7 +706,7 @@ final class TextFx {
             float y = (l.getLineTop(line) + l.getLineBottom(line)) * 0.5f;
             for (int k = 0; k < n; k++) {
                 int idx = s0 + (int) ((long) k * (s1 - s0) / n);
-                pts.add(l.getPrimaryHorizontal(idx) + w);
+                pts.add(l.getPrimaryHorizontal(idx) + (isJoining(tv.getText(), idx) ? -w : w));
                 pts.add(y);
             }
         }
@@ -604,8 +757,24 @@ final class TextFx {
                         Anim an = new Anim(i, now);
                         if (Config.TYPING_ANIM && drawable(s, i) && s instanceof Spannable) {
                             try {
+                                // an Arabic ligature is one glyph: hide and animate all of it, and
+                                // drop the still-running copy of its earlier letter so the two
+                                // copies never show on top of each other
+                                int[] cluster = clusterRange(s, i, tv.getPaint());
+                                an.runStart = cluster[0];
+                                an.runEnd = cluster[1];
+                                if (an.runStart < i) {
+                                    for (Iterator<Anim> it = st.anims.iterator(); it.hasNext(); ) {
+                                        Anim old = it.next();
+                                        if (old.index >= an.runStart && old.index < i) {
+                                            dropSpan(s, old);
+                                            it.remove();
+                                        }
+                                    }
+                                }
                                 an.span = new ForegroundColorSpan(0x00000000);
-                                ((Spannable) s).setSpan(an.span, i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                                ((Spannable) s).setSpan(an.span, an.runStart, an.runEnd,
+                                        Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
                             } catch (Throwable t) {
                                 an.span = null;
                             }
